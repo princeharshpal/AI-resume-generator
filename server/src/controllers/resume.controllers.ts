@@ -12,43 +12,7 @@ import { generateAtsResumePdf } from "../utils/pdfGenerator";
 import type { TailoredResumeContent } from "../types/resume.types";
 import redisClient from "../config/redis";
 import crypto from "crypto";
-
-const uploadPdfToCloudinary = async (
-  buffer: Buffer,
-  folder: string,
-  publicId: string,
-): Promise<{ secure_url: string; public_id: string }> => {
-  return new Promise((resolve, reject) => {
-    const uploadStream = cloudinary.uploader.upload_stream(
-      {
-        folder,
-        public_id: publicId,
-        resource_type: "raw",
-        format: "pdf",
-      },
-      (error, result) => {
-        if (error || !result) {
-          return reject(
-            new ApiError(
-              500,
-              error?.message || "Failed to upload resume PDF to Cloudinary",
-            ),
-          );
-        }
-        resolve({
-          secure_url: result.secure_url,
-          public_id: result.public_id,
-        });
-      },
-    );
-
-    const chunkSize = 64 * 1024;
-    for (let i = 0; i < buffer.length; i += chunkSize) {
-      uploadStream.write(buffer.subarray(i, i + chunkSize));
-    }
-    uploadStream.end();
-  });
-};
+import { resumeQueue } from "../queues/resume.queue";
 
 const analyseResume = AsyncWrapper(async (req: Request, res: Response) => {
   const { file_name, job_title, job_description } = req.body;
@@ -143,11 +107,6 @@ const generateTailoredResume = AsyncWrapper(
 const downloadAndSaveResume = AsyncWrapper(
   async (req: Request, res: Response) => {
     const user = req.user;
-    if (!user) {
-      throw ApiError.unauthorized(
-        "You must be logged in to save and download tailored resumes.",
-      );
-    }
 
     const {
       file_name,
@@ -191,71 +150,81 @@ const downloadAndSaveResume = AsyncWrapper(
       .replace(/[^a-z0-9]/g, "_");
     const timestamp = Date.now();
     const publicId = `${safeTitle}_${timestamp}`;
-    const folder = `smartresume/users/${user.id}/resumes`;
+    const folder = `smartresume/users/${user?.id}/resumes`;
 
-    const uploadResult = await uploadPdfToCloudinary(
-      pdfBuffer,
+    const job = await resumeQueue.add("upload-and-save-resume", {
+      pdfBase64: pdfBuffer.toString("base64"),
       folder,
       publicId,
-    );
-
-    const insertQuery = `
-    INSERT INTO resumes (
-      user_id,
+      userId: user?.id,
       job_title,
       company_name,
       job_description,
-      match_score,
+      match_score: finalResumeContent.projected_match_score || match_score,
       matching_skills,
       missing_skills,
       added_skills,
-      resume_content,
-      pdf_url,
-      cloudinary_public_id
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-    RETURNING *;
-  `;
+      resume_content: finalResumeContent,
+    });
 
-    const dbResult = await pool.query(insertQuery, [
-      user.id,
-      job_title,
-      company_name,
-      job_description,
-      finalResumeContent.projected_match_score || match_score,
-      matching_skills,
-      missing_skills,
-      added_skills,
-      JSON.stringify(finalResumeContent),
-      uploadResult.secure_url,
-      uploadResult.public_id,
-    ]);
+    //   const uploadResult = await uploadPdfToCloudinary(
+    //     pdfBuffer,
+    //     folder,
+    //     publicId,
+    //   );
 
-    const savedRecord = dbResult.rows[0];
+    //   const insertQuery = `
+    //   INSERT INTO resumes (
+    //     user_id,
+    //     job_title,
+    //     company_name,
+    //     job_description,
+    //     match_score,
+    //     matching_skills,
+    //     missing_skills,
+    //     added_skills,
+    //     resume_content,
+    //     pdf_url,
+    //     cloudinary_public_id
+    //   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    //   RETURNING *;
+    // `;
+
+    //   const dbResult = await pool.query(insertQuery, [
+    //     user?.id,
+    //     job_title,
+    //     company_name,
+    //     job_description,
+    //     finalResumeContent.projected_match_score || match_score,
+    //     matching_skills,
+    //     missing_skills,
+    //     added_skills,
+    //     JSON.stringify(finalResumeContent),
+    //     uploadResult.secure_url,
+    //     uploadResult.public_id,
+    //   ]);
+
+    //   const savedRecord = dbResult.rows[0];
 
     if (req.query.format === "pdf") {
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader(
         "Content-Disposition",
-        `attachment; filename="${user.name.replace(/\s+/g, "_")}_${safeTitle}.pdf"`,
+        `attachment; filename="${user?.name.replace(/\s+/g, "_")}_${safeTitle}.pdf"`,
       );
       res.setHeader("Content-Length", pdfBuffer.length);
-      res.setHeader("X-Resume-Id", savedRecord.id.toString());
-      res.setHeader("X-Cloud-Url", uploadResult.secure_url);
+      res.setHeader("X-Job-Id", job.id || "");
       return res.end(pdfBuffer);
     }
 
-    return res.status(200).json({
+    return res.status(202).json({
       success: true,
       message:
-        "Resume generated, uploaded to cloud, and saved to history successfully",
+        "Resume generated. Cloud upload and history save queued in background.",
       data: {
-        id: savedRecord.id,
-        pdf_url: uploadResult.secure_url,
-        cloudinary_public_id: uploadResult.public_id,
-        job_title: savedRecord.job_title,
-        match_score: savedRecord.match_score,
-        created_at: savedRecord.created_at,
-        record: savedRecord,
+        jobId: job.id,
+        job_title,
+        match_score: finalResumeContent.projected_match_score || match_score,
       },
     });
   },
