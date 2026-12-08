@@ -1,10 +1,17 @@
 import { Redis } from "ioredis";
 
-const bullmqConnection = new Redis({
-  port: (process.env.REDIS_PORT || 6379) as number,
-  host: process.env.REDIS_HOST || "127.0.0.1",
-  password: process.env.REDIS_PASSWORD,
-  maxRetriesPerRequest: null,
-});
+const redisUrl = process.env.REDIS_URL;
+
+const bullmqConnection = redisUrl
+  ? new Redis(redisUrl, {
+      maxRetriesPerRequest: null,
+      enableReadyCheck: false,
+    })
+  : new Redis({
+      port: Number(process.env.REDIS_PORT) || 6379,
+      host: process.env.REDIS_HOST || "127.0.0.1",
+      password: process.env.REDIS_PASSWORD || undefined,
+      maxRetriesPerRequest: null,
+    });
 
 export { bullmqConnection };

@@ -1,30 +1,21 @@
-// import dotenv from "dotenv";
-// dotenv.config();
-
-// import mysql from "mysql2/promise";
-
-// const pool = mysql.createPool({
-//   host: process.env.DB_HOST as string,
-//   user: process.env.DB_USER as string,
-//   password: process.env.DB_PASSWORD as string,
-//   database: process.env.DB_NAME as string,
-
-//   waitForConnections: true,
-//   connectionLimit: 10,
-//   queueLimit: 0,
-// });
-
-// export default pool;
-
 import { Pool } from "pg";
 
-const pool = new Pool({
-  host: process.env.DB_HOST as string,
-  user: process.env.DB_USER as string,
-  port: Number(process.env.DB_PORT),
-  password: process.env.DB_PASSWORD as string,
-  database: process.env.DB_NAME as string,
-});
+const sslConfig =
+  process.env.DB_SSL === "true" ? { rejectUnauthorized: false } : undefined;
+
+const pool = process.env.DATABASE_URL
+  ? new Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: sslConfig,
+    })
+  : new Pool({
+      host: process.env.DB_HOST as string,
+      user: process.env.DB_USER as string,
+      port: Number(process.env.DB_PORT) || 5432,
+      password: process.env.DB_PASSWORD as string,
+      database: process.env.DB_NAME as string,
+      ssl: sslConfig,
+    });
 
 export const initDB = async () => {
   const client = await pool.connect();
@@ -35,6 +26,14 @@ export const initDB = async () => {
         name VARCHAR(255) NOT NULL,
         email VARCHAR(255) UNIQUE NOT NULL,
         password VARCHAR(255) NOT NULL,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS refresh_tokens (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token TEXT NOT NULL,
+        expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
 
@@ -55,12 +54,15 @@ export const initDB = async () => {
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
 
+      CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_id ON refresh_tokens(user_id);
+      CREATE INDEX IF NOT EXISTS idx_refresh_tokens_token ON refresh_tokens(token);
       CREATE INDEX IF NOT EXISTS idx_resumes_user_id ON resumes(user_id);
       CREATE INDEX IF NOT EXISTS idx_resumes_created_at ON resumes(created_at DESC);
     `);
     console.log("Database tables initialized successfully");
   } catch (err) {
     console.error("Failed to initialize database tables:", err);
+    throw err;
   } finally {
     client.release();
   }

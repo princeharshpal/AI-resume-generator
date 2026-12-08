@@ -16,6 +16,7 @@ import resumeRoutes from "./routes/resume.routes";
 
 const app = express();
 
+app.set("trust proxy", 1);
 app.disable("x-powered-by");
 
 if (process.env.NODE_ENV === "development") {

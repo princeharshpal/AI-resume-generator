@@ -94,4 +94,16 @@ const resumeWorker = new Worker(
   },
 );
 
+resumeWorker.on("completed", (job) => {
+  console.log(`[ResumeWorker] Job ${job.id} completed.`);
+});
+
+resumeWorker.on("failed", (job, err) => {
+  console.error(`[ResumeWorker] Job ${job?.id} failed:`, err.message);
+});
+
+resumeWorker.on("error", (err) => {
+  console.error("[ResumeWorker] Worker error:", err);
+});
+
 export { resumeWorker };
